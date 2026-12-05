@@ -1,0 +1,36 @@
+name: Daily AI feed
+on:
+  schedule:
+    - cron: "0 23 * * *" # 07:00 Asia/Manila
+  workflow_dispatch:
+    inputs:
+      dry:
+        description: "Dry run: print, do not send or save state"
+        type: boolean
+        default: true
+permissions:
+  contents: write
+jobs:
+  feed:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: python -m unittest feed.test_feed
+      - name: Run feed
+        env:
+          COMPOSIO_API_KEY: ${{ secrets.COMPOSIO_API_KEY }}
+          GOOGLE_API_KEY: ${{ secrets.GOOGLE_API_KEY }}
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          REDDIT_USERNAME: ${{ vars.REDDIT_USERNAME }}
+          GITHUB_TOKEN: ${{ github.token }}
+          DRY: ${{ github.event_name == 'workflow_dispatch' && inputs.dry && '--dry' || '' }}
+        run: python -m feed.feed $DRY
+      - name: Save state
+        if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.dry) }}
+        run: |
+          git config user.name "feed-bot"; git config user.email "feed-bot@users.noreply.github.com"
+          git add state && (git diff --cached --quiet || git commit -m "state $(date -u +%F)" && git push)
