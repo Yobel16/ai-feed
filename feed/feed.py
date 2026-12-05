@@ -63,14 +63,32 @@ def norm_reddit(child):
             "text": (d.get("selftext") or d.get("body") or "")[:2500], "ext": None if d.get("is_self") else d.get("url")}
 
 
-def fetch_reddit():
+def find_after(o):
+    if isinstance(o, dict):
+        if isinstance(o.get("after"), str):
+            return o["after"]
+        for v in o.values():
+            r = find_after(v)
+            if r:
+                return r
+    return None
+
+
+def fetch_reddit(pages=5, per_page=8):
+    """Composio inlines only small responses (large ones come back as a truncated 'data_preview'), so page in small chunks."""
     items = []
     for sub in SUBS:
-        resp = reddit_tool("REDDIT_GET_R_TOP", {"subreddit": sub, "t": "day", "limit": 40})
-        ch = find_children(resp)
-        if ch is None:
-            print(f"reddit {sub}: no children; resp={ {k: (str(v)[:150] if k != 'data_preview' else type(v).__name__ + ':' + str(v)[:150]) for k, v in resp.items()} }")
-        items += [x for x in map(norm_reddit, ch or []) if x]
+        after = None
+        for _ in range(pages):
+            args = {"subreddit": sub, "t": "day", "limit": per_page, **({"after": after} if after else {})}
+            resp = reddit_tool("REDDIT_GET_R_TOP", args)
+            ch = find_children(resp)
+            if ch is None:
+                raise RuntimeError(f"{sub}: response not inline (keys={list(resp)}); lower per_page")
+            items += [x for x in map(norm_reddit, ch) if x]
+            after = find_after(resp)
+            if not after or not ch:
+                break
     return items
 
 
