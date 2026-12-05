@@ -266,8 +266,8 @@ def main(dry=False):
     if errs:
         msgs.append("<b>Feed errors</b>\n" + html.escape("\n".join(errs))[:1500])
     print(f"picked={len(picked)} msgs={len(msgs)}")
+    print("\n---\n".join(msgs))
     if dry:
-        print("\n---\n".join(msgs))
         return
     send(msgs)
     st["seen"] += [i["id"] for i in items]
