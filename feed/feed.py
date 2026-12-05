@@ -1,5 +1,5 @@
 """Daily AI feed: Reddit (via Composio Connect MCP) + HN + claude-code releases -> Gemini -> Telegram."""
-import html, json, os, re, sys, time, traceback, urllib.parse, urllib.request
+import html, json, os, re, sys, time, traceback, urllib.error, urllib.parse, urllib.request
 from datetime import datetime, timedelta, timezone
 
 STATE = os.path.join(os.path.dirname(__file__), "..", "state", "seen.json")
@@ -92,11 +92,6 @@ def fetch_reddit(pages=5, per_page=8):
     return items
 
 
-def fetch_saved(username):
-    resp = reddit_tool("REDDIT_LIST_USER_ACTIVITY", {"username": username, "activity_type": "saved", "limit": 25})
-    return [x for x in map(norm_reddit, find_children(resp) or []) if x]
-
-
 # ---- Hacker News ----
 def fetch_hn():
     ids = json.loads(http("https://hacker-news.firebaseio.com/v0/topstories.json"))[:60]
@@ -139,37 +134,34 @@ def gemini_json(prompt):
     raise RuntimeError("gemini: " + str(last))
 
 
-def score_prompt(items, saved):
+def score_prompt(items):
     rows = [{"id": i["id"], "src": i["src"], "title": i["title"], "score": i["score"], "text": i["text"][:600]} for i in items]
-    srows = [{"id": i["id"], "src": i["src"], "title": i["title"], "text": i["text"]} for i in saved]
     return (
         "You curate a daily digest for a Claude Code power user. Keep only: tips, recommendations, trends, AI advances, "
         "new features, must-do actions (breaking changes, deadlines, security), useful GitHub repos. Drop memes, complaints, "
-        "self-promotion without substance, and chatter.\n"
-        f"For each item in ITEMS return score 0-10 for usefulness, category from {CATEGORIES}, and a one-sentence summary (max 25 words) "
-        "stating what to know or do. For each item in SAVED return a 3-5 sentence summary of what it says and why it matters, category, score 10.\n"
-        'Return JSON: {"items":[{"id":..,"score":..,"category":..,"summary":..}],"saved":[same fields]}.\n'
-        f"ITEMS: {json.dumps(rows)}\nSAVED: {json.dumps(srows)}")
+        "self-promotion without substance, and chatter. "
+        f"For each item return score 0-10 for usefulness, category from {CATEGORIES}, and a one-sentence summary (max 25 words) "
+        "stating what to know or do. "
+        'Return JSON: {"items":[{"id":..,"score":..,"category":..,"summary":..}]}. '
+        f"ITEMS: {json.dumps(rows)}")
 
 
-def pick(items, ratings, saved_ids):
+def pick(items, ratings):
     by = {i["id"]: i for i in items}
     out = []
     for r in ratings:
         it = by.get(r.get("id"))
-        if it and (r.get("score", 0) >= THRESHOLD or it["id"] in saved_ids):
+        if it and r.get("score", 0) >= THRESHOLD:
             out.append({**it, "category": r.get("category", "trend"), "summary": r.get("summary", ""), "rscore": r.get("score", 0)})
     return sorted(out, key=lambda x: -x["rscore"])
 
 
 # ---- Telegram ----
-def build_messages(saved, picked, limit=3900):
+def build_messages(picked, limit=3900):
     e = html.escape
     def line(i):
         return f'• <a href="{e(i["url"])}">{e(i["title"][:110])}</a> <i>({e(i["src"])})</i>\n  {e(i["summary"])}'
     blocks = []
-    if saved:
-        blocks.append("<b>Saved on phone</b>\n" + "\n".join(line(i) for i in saved))
     cats = {}
     for i in picked[:MAX_ITEMS]:
         cats.setdefault(i["category"], []).append(i)
@@ -196,13 +188,12 @@ def load_state():
     try:
         return json.load(open(STATE))
     except FileNotFoundError:
-        return {"seen": [], "saved": []}
+        return {"seen": []}
 
 
 def save_state(st):
     os.makedirs(os.path.dirname(STATE), exist_ok=True)
     st["seen"] = st["seen"][-3000:]
-    st["saved"] = st["saved"][-500:]
     json.dump(st, open(STATE, "w"), indent=1)
 
 
@@ -216,33 +207,18 @@ def main(dry=False):
         except Exception as ex:
             errs.append(f"{name}: {ex}")
             traceback.print_exc()
-    saved = []
-    user = os.environ.get("REDDIT_USERNAME")
-    if user:
-        try:
-            saved = [s for s in fetch_saved(user) if s["id"] not in st["saved"]]
-        except Exception as ex:
-            errs.append(f"saved: {ex}")
-    else:
-        errs.append("saved: REDDIT_USERNAME unset")
-    saved_ids = {s["id"] for s in saved}
-    items = [i for i in items if i["id"] not in st["seen"] and i["id"] not in saved_ids]
-    print(f"candidates={len(items)} saved={len(saved)} errors={errs}")
-    picked, saved_out = [], []
-    if items or saved:
-        res = gemini_json(score_prompt(items, saved))
-        picked = pick(items, res.get("items", []), set())
-        saved_out = pick(saved, res.get("saved", []), saved_ids)
-    msgs = build_messages(saved_out, picked)
+    items = [i for i in items if i["id"] not in st["seen"]]
+    print(f"candidates={len(items)} errors={errs}")
+    picked = pick(items, gemini_json(score_prompt(items)).get("items", [])) if items else []
+    msgs = build_messages(picked)
     if errs:
         msgs.append("<b>Feed errors</b>\n" + html.escape("\n".join(errs))[:1500])
-    print(f"picked={len(picked)} saved_out={len(saved_out)} msgs={len(msgs)}")
+    print(f"picked={len(picked)} msgs={len(msgs)}")
     if dry:
         print("\n---\n".join(msgs))
         return
     send(msgs)
     st["seen"] += [i["id"] for i in items]
-    st["saved"] += [s["id"] for s in saved_out]
     save_state(st)
 
 
