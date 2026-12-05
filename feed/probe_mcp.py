@@ -27,9 +27,29 @@ def data(txt):
     return json.loads(txt)
 
 
-s, sid, t = rpc("initialize", {"protocolVersion": "2025-03-26", "capabilities": {}, "clientInfo": {"name": "probe", "version": "0"}})
-print("init", s, "sid" if sid else "no-sid", t[:200] if s != 200 else "")
-if s == 200:
-    rpc("notifications/initialized", sid=sid, rid=None)
-    s, _, t = rpc("tools/list", {}, sid, 2)
-    print("tools", s, [x["name"] for x in data(t)["result"]["tools"]] if s == 200 else t)
+
+def shape(o, d=0):
+    if isinstance(o, dict) and d < 4:
+        return {k: shape(v, d + 1) for k, v in list(o.items())[:10]}
+    if isinstance(o, list):
+        return [len(o), shape(o[0], d + 1) if o else None]
+    return type(o).__name__ if not isinstance(o, str) or len(o) > 40 else o
+
+
+def run(slug, args):
+    s, _, t = rpc("tools/call", {"name": "COMPOSIO_MULTI_EXECUTE_TOOL", "arguments": {
+        "tools": [{"tool_slug": slug, "arguments": args}], "sync_response_to_workbench": False,
+        "thought": "feed probe", "current_step": "probe"}}, None, 3)
+    if s != 200:
+        return s, t
+    d = data(t)["result"]
+    txt = d["content"][0]["text"]
+    try:
+        return s, shape(json.loads(txt))
+    except Exception:
+        return s, txt[:600]
+
+
+rpc("initialize", {"protocolVersion": "2025-03-26", "capabilities": {}, "clientInfo": {"name": "probe", "version": "0"}})
+print("top", run("REDDIT_GET_R_TOP", {"subreddit": "ClaudeCode", "t": "week", "limit": 3}))
+print("saved", run("REDDIT_LIST_USER_ACTIVITY", {"activity_type": "saved", "limit": 3}))
