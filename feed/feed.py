@@ -42,8 +42,9 @@ def reddit_tool(slug, arguments):
 def find_children(o):
     """Reddit listings nest 'children' at varying depth; find the first list."""
     if isinstance(o, dict):
-        if isinstance(o.get("children"), list):
-            return o["children"]
+        c = o.get("children")
+        if isinstance(c, list) and all(isinstance(x, dict) and "data" in x for x in c):
+            return c
         for v in o.values():
             r = find_children(v)
             if r is not None:

@@ -7,6 +7,8 @@ class T(unittest.TestCase):
         r = {"successful": True, "data": {"data": {"children": [{"kind": "t3", "data": {"id": "a"}}]}}}
         self.assertEqual(len(f.find_children(r)), 1)
         self.assertIsNone(f.find_children({"x": 1}))
+        r2 = {"children": ["t3_a"], "data": {"children": [{"data": {"id": "b"}}]}}
+        self.assertEqual(f.find_children(r2)[0]["data"]["id"], "b")
 
     def test_norm_reddit(self):
         n = f.norm_reddit({"data": {"id": "abc", "subreddit": "ClaudeCode", "title": "T", "permalink": "/r/x/1", "score": 9, "is_self": True}})
