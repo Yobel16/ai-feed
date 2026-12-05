@@ -1,5 +1,5 @@
 """Daily AI feed: Reddit (via Composio Connect MCP) + HN + claude-code releases -> Gemini -> Telegram."""
-import html, json, os, re, sys, time, urllib.parse, urllib.request
+import html, json, os, re, sys, time, traceback, urllib.parse, urllib.request
 from datetime import datetime, timedelta, timezone
 
 STATE = os.path.join(os.path.dirname(__file__), "..", "state", "seen.json")
@@ -193,6 +193,7 @@ def main(dry=False):
             items += fn()
         except Exception as ex:
             errs.append(f"{name}: {ex}")
+            traceback.print_exc()
     saved = []
     user = os.environ.get("REDDIT_USERNAME")
     if user:
