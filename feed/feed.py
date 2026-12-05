@@ -67,7 +67,9 @@ def fetch_reddit():
     items = []
     for sub in SUBS:
         resp = reddit_tool("REDDIT_GET_R_TOP", {"subreddit": sub, "t": "day", "limit": 40})
-        items += [x for x in map(norm_reddit, find_children(resp) or []) if x]
+        ch = find_children(resp)
+        print(f"reddit {sub}: children={None if ch is None else len(ch)} resp_keys={list(resp)[:6]} data_keys={list(resp.get('data', {}))[:6] if isinstance(resp, dict) else None}")
+        items += [x for x in map(norm_reddit, ch or []) if x]
     return items
 
 
