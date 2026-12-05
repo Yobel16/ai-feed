@@ -164,7 +164,9 @@ def gemini_json(prompt):
         try:
             txt = http(f"https://generativelanguage.googleapis.com/v1beta/models/{MODEL}:generateContent", json.dumps(body).encode(),
                        {"x-goog-api-key": os.environ["GOOGLE_API_KEY"], "content-type": "application/json"})
-            return json.loads(json.loads(txt)["candidates"][0]["content"]["parts"][0]["text"])
+            cand = json.loads(txt)["candidates"][0]
+            print(f"GEMINI finishReason={cand.get('finishReason')}")
+            return json.loads(cand["content"]["parts"][0]["text"])
         except urllib.error.HTTPError as e:
             last = f"{e.code} {e.read().decode()[:300]}"
             if e.code not in (429, 500, 503):
@@ -183,6 +185,7 @@ def score_prompt(items):
         f"For each item return score 0-10 for usefulness, category from {CATEGORIES}, and a one-sentence summary (max 25 words) "
         "stating what to know or do. For items with gem=true the post itself is unpopular: score the insight in the TOP COMMENTS "
         "(a technique, correction, benchmark, warning) and summarize that insight; score 0-3 if the comments are only banter or opinion. "
+        "Return one entry for EVERY id in ITEMS, including items you would drop (score those 0-3 with an empty summary); never omit an id. "
         'Return JSON: {"items":[{"id":..,"score":..,"category":..,"summary":..}]}. '
         f"ITEMS: {json.dumps(rows)}")
 
