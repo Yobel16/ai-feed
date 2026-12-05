@@ -29,8 +29,8 @@ def data(txt):
 
 
 def shape(o, d=0):
-    if isinstance(o, dict) and d < 4:
-        return {k: shape(v, d + 1) for k, v in list(o.items())[:10]}
+    if isinstance(o, dict) and d < 8:
+        return {k: shape(v, d + 1) for k, v in list(o.items())[:14]}
     if isinstance(o, list):
         return [len(o), shape(o[0], d + 1) if o else None]
     return type(o).__name__ if not isinstance(o, str) or len(o) > 40 else o
@@ -45,7 +45,9 @@ def run(slug, args):
     d = data(t)["result"]
     txt = d["content"][0]["text"]
     try:
-        return s, shape(json.loads(txt))
+        j = json.loads(txt)
+        r = j["data"]["results"][0]
+        return s, {"error": r.get("error"), "shape": shape(r["response"])}
     except Exception:
         return s, txt[:600]
 
