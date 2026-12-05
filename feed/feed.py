@@ -259,9 +259,13 @@ def main(dry=False):
         gems = []
         errs.append(f"gems: {ex}")
         traceback.print_exc()
-    items = [i for i in items + gems if i["id"] not in st["seen"]]
+    items = [i for i in items + gems if dry or i["id"] not in st["seen"]]  # dry run previews everything, ignoring seen state
     print(f"candidates={len(items)} gems={len(gems)} errors={errs}")
-    picked = select(items, gemini_json(score_prompt(items)).get("items", [])) if items else []
+    ratings = gemini_json(score_prompt(items)).get("items", []) if items else []
+    by = {i["id"]: i for i in items}
+    print("SCORES " + " ".join(f"{by[r['id']]['bucket']}{'*' if by[r['id']]['gem'] else ''}:{r.get('score')}" for r in ratings if r.get("id") in by)
+          + f" unrated={len(items) - sum(1 for r in ratings if r.get('id') in by)}")
+    picked = select(items, ratings)
     msgs = build_messages(picked)
     if errs:
         msgs.append("<b>Feed errors</b>\n" + html.escape("\n".join(errs))[:1500])
