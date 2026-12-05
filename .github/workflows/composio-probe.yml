@@ -10,4 +10,4 @@ jobs:
           python-version: "3.12"
       - env:
           COMPOSIO_API_KEY: ${{ secrets.COMPOSIO_API_KEY }}
-        run: python feed/probe.py
+        run: python feed/probe_mcp.py
