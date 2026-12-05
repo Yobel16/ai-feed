@@ -1,0 +1,10 @@
+name: Chat id
+on: workflow_dispatch
+jobs:
+  id:
+    runs-on: ubuntu-latest
+    steps:
+      - env:
+          T: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+        run: |
+          curl -s "https://api.telegram.org/bot$T/getUpdates" | jq -c '{ok, CHAT_IDS: ([.result[]?.message.chat.id] | unique)}'
