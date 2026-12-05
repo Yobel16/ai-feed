@@ -1,0 +1,10 @@
+name: Reddit probe
+on: workflow_dispatch
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          for u in "https://www.reddit.com/r/ClaudeCode/top/.rss?t=week" "https://www.reddit.com/r/ClaudeCode/top.json?t=week&limit=5" "https://old.reddit.com/r/ClaudeCode/top/?t=week"; do
+            echo "$u -> $(curl -s -o /dev/null -w '%{http_code}' -A 'Mozilla/5.0 (X11; Linux x86_64)' "$u")"
+          done
