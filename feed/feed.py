@@ -3,9 +3,19 @@ import html, json, os, re, sys, time, traceback, urllib.error, urllib.parse, url
 from datetime import datetime, timedelta, timezone
 
 STATE = os.path.join(os.path.dirname(__file__), "..", "state", "seen.json")
-SUBS = ["ClaudeCode", "ClaudeAI"]
+
+# sub -> (bucket, pages of 8 top-of-day posts). Quiet subs need only one page.
+SUBS = {
+    "ClaudeCode": ("claude", 3), "ClaudeAI": ("claude", 3),
+    "mcp": ("auto", 1), "AI_Agents": ("auto", 1), "automation": ("auto", 1), "ChatGPTCoding": ("auto", 1),
+    "LocalLLaMA": ("general", 2),
+}
+SLOTS = {"claude": 6, "auto": 3, "general": 2}  # plus 1 hidden-gem slot; unused slots are not lent to other buckets
+LABELS = {"claude": "Claude", "auto": "Automation and agents", "general": "General AI", "gem": "Hidden gem (the comments are the value)"}
 THRESHOLD = 7
-MAX_ITEMS = 15
+GEM_THRESHOLD = 8
+GEM_MIN_COMMENTS = 8   # guess: a post needs this many comments to be worth a comment fetch
+GEM_MAX_FETCH = 8      # comment fetches per day (1 Composio call each)
 HN_KEYWORDS = re.compile(r"\b(claude|anthropic|llm|gpt|openai|gemini|agent|mcp|codex|cursor|copilot|ai)\b", re.I)
 MODEL = os.environ.get("GEMINI_MODEL", "gemini-2.5-flash")
 CATEGORIES = ["tip", "recommendation", "trend", "ai-advance", "new-feature", "must-do", "repo"]
@@ -40,7 +50,7 @@ def reddit_tool(slug, arguments):
 
 
 def find_children(o):
-    """Reddit listings nest 'children' at varying depth; find the first list."""
+    """Reddit listings nest 'children' at varying depth; find the first list of {data: ...} dicts."""
     if isinstance(o, dict):
         c = o.get("children")
         if isinstance(c, list) and all(isinstance(x, dict) and "data" in x for x in c):
@@ -50,17 +60,6 @@ def find_children(o):
             if r is not None:
                 return r
     return None
-
-
-def norm_reddit(child):
-    d = child.get("data", {})
-    if not d.get("id"):
-        return None
-    link = "https://www.reddit.com" + d.get("permalink", "")
-    title = d.get("title") or d.get("link_title") or "(comment)"
-    return {"id": "r_" + d["id"], "src": "r/" + d.get("subreddit", "?"), "title": title, "url": link,
-            "score": d.get("score", 0), "comments": d.get("num_comments", 0),
-            "text": (d.get("selftext") or d.get("body") or "")[:2500], "ext": None if d.get("is_self") else d.get("url")}
 
 
 def find_after(o):
@@ -74,10 +73,20 @@ def find_after(o):
     return None
 
 
-def fetch_reddit(pages=5, per_page=8):
+def norm_reddit(child):
+    d = child.get("data", {})
+    if not d.get("id"):
+        return None
+    sub = d.get("subreddit", "?")
+    return {"id": "r_" + d["id"], "src": "r/" + sub, "bucket": SUBS.get(sub, ("general", 0))[0], "title": d.get("title") or "(comment)",
+            "url": "https://www.reddit.com" + d.get("permalink", ""), "score": d.get("score", 0), "comments": d.get("num_comments", 0),
+            "text": (d.get("selftext") or "")[:2500], "stickied": bool(d.get("stickied")), "gem": False}
+
+
+def fetch_reddit(per_page=8):
     """Composio inlines only small responses (large ones come back as a truncated 'data_preview'), so page in small chunks."""
     items = []
-    for sub in SUBS:
+    for sub, (_, pages) in SUBS.items():
         after = None
         for _ in range(pages):
             args = {"subreddit": sub, "t": "day", "limit": per_page, **({"after": after} if after else {})}
@@ -92,6 +101,36 @@ def fetch_reddit(pages=5, per_page=8):
     return items
 
 
+def comment_lines(resp, n=3):
+    """Top n comments as '[score] body' strings; skips 'more' stubs."""
+    ch = find_children(resp) or []
+    cs = [c["data"] for c in ch if c.get("kind") == "t1" and c["data"].get("body")]
+    cs.sort(key=lambda c: -c.get("score", 0))
+    return [f"[{c.get('score', 0)}] {c['body'][:350]}" for c in cs[:n]], (cs[0].get("score", 0) if cs else 0)
+
+
+def fetch_gems(exclude_ids):
+    """Hot posts that did not make top-of-day but have a discussion. Comments are fetched only for the busiest few."""
+    cands = []
+    for sub in SUBS:
+        resp = reddit_tool("REDDIT_RETRIEVE_REDDIT_POST", {"subreddit": sub, "sort": "hot", "limit": 10})
+        for x in map(norm_reddit, find_children(resp) or []):
+            if x and x["id"] not in exclude_ids and not x["stickied"] and x["comments"] >= GEM_MIN_COMMENTS:
+                cands.append(x)
+    cands.sort(key=lambda x: -x["comments"])
+    gems = []
+    for x in cands[:GEM_MAX_FETCH]:
+        try:
+            lines, top = comment_lines(reddit_tool("REDDIT_RETRIEVE_POST_COMMENTS", {
+                "article": x["id"][2:], "subreddit": x["src"][2:], "limit": 8, "sort": "top"}))
+        except Exception:
+            traceback.print_exc()
+            continue
+        if lines:
+            gems.append({**x, "gem": True, "bucket": "gem", "text": (x["text"][:400] + "\nTOP COMMENTS:\n" + "\n".join(lines))[:2200], "top_comment": top})
+    return gems
+
+
 # ---- Hacker News ----
 def fetch_hn():
     ids = json.loads(http("https://hacker-news.firebaseio.com/v0/topstories.json"))[:60]
@@ -99,8 +138,8 @@ def fetch_hn():
     for i in ids:
         d = json.loads(http(f"https://hacker-news.firebaseio.com/v0/item/{i}.json"))
         if d and d.get("type") == "story" and d.get("score", 0) >= 50 and HN_KEYWORDS.search(d.get("title", "")):
-            out.append({"id": f"hn_{i}", "src": "HN", "title": d["title"], "url": f"https://news.ycombinator.com/item?id={i}",
-                        "score": d["score"], "comments": d.get("descendants", 0), "text": "", "ext": d.get("url")})
+            out.append({"id": f"hn_{i}", "src": "HN", "bucket": "general", "title": d["title"], "url": f"https://news.ycombinator.com/item?id={i}",
+                        "score": d["score"], "comments": d.get("descendants", 0), "text": "", "gem": False})
     return out
 
 
@@ -112,8 +151,8 @@ def fetch_releases(now=None):
         h["authorization"] = "Bearer " + os.environ["GITHUB_TOKEN"]
     rel = json.loads(http("https://api.github.com/repos/anthropics/claude-code/releases?per_page=10", headers=h))
     cutoff = now - timedelta(hours=36)
-    return [{"id": f"gh_{r['id']}", "src": "claude-code release", "title": r["name"] or r["tag_name"], "url": r["html_url"],
-             "score": 0, "comments": 0, "text": (r.get("body") or "")[:3000], "ext": None}
+    return [{"id": f"gh_{r['id']}", "src": "claude-code release", "bucket": "claude", "title": r["name"] or r["tag_name"], "url": r["html_url"],
+             "score": 0, "comments": 0, "text": (r.get("body") or "")[:3000], "gem": False}
             for r in rel if not r.get("draft") and datetime.fromisoformat(r["published_at"].replace("Z", "+00:00")) >= cutoff]
 
 
@@ -135,25 +174,33 @@ def gemini_json(prompt):
 
 
 def score_prompt(items):
-    rows = [{"id": i["id"], "src": i["src"], "title": i["title"], "score": i["score"], "text": i["text"][:600]} for i in items]
+    rows = [{"id": i["id"], "src": i["src"], "title": i["title"], "votes": i["score"], "gem": i["gem"], "text": i["text"][:700 if not i["gem"] else 2200]}
+            for i in items]
     return (
         "You curate a daily digest for a Claude Code power user. Keep only: tips, recommendations, trends, AI advances, "
         "new features, must-do actions (breaking changes, deadlines, security), useful GitHub repos. Drop memes, complaints, "
         "self-promotion without substance, and chatter. "
         f"For each item return score 0-10 for usefulness, category from {CATEGORIES}, and a one-sentence summary (max 25 words) "
-        "stating what to know or do. "
+        "stating what to know or do. For items with gem=true the post itself is unpopular: score the insight in the TOP COMMENTS "
+        "(a technique, correction, benchmark, warning) and summarize that insight; score 0-3 if the comments are only banter or opinion. "
         'Return JSON: {"items":[{"id":..,"score":..,"category":..,"summary":..}]}. '
         f"ITEMS: {json.dumps(rows)}")
 
 
-def pick(items, ratings):
+def select(items, ratings):
+    """Fill SLOTS per bucket from items scored >= THRESHOLD, plus 1 gem scored >= GEM_THRESHOLD. Slots are never lent across buckets."""
     by = {i["id"]: i for i in items}
-    out = []
+    scored = []
     for r in ratings:
         it = by.get(r.get("id"))
-        if it and r.get("score", 0) >= THRESHOLD:
-            out.append({**it, "category": r.get("category", "trend"), "summary": r.get("summary", ""), "rscore": r.get("score", 0)})
-    return sorted(out, key=lambda x: -x["rscore"])
+        if it:
+            scored.append({**it, "category": r.get("category", "trend"), "summary": r.get("summary", ""), "rscore": r.get("score", 0)})
+    scored.sort(key=lambda x: -x["rscore"])
+    out = []
+    for b, n in SLOTS.items():
+        out += [x for x in scored if x["bucket"] == b and not x["gem"] and x["rscore"] >= THRESHOLD][:n]
+    out += [x for x in scored if x["gem"] and x["rscore"] >= GEM_THRESHOLD][:1]
+    return out
 
 
 # ---- Telegram ----
@@ -162,11 +209,10 @@ def build_messages(picked, limit=3900):
     def line(i):
         return f'• <a href="{e(i["url"])}">{e(i["title"][:110])}</a> <i>({e(i["src"])})</i>\n  {e(i["summary"])}'
     blocks = []
-    cats = {}
-    for i in picked[:MAX_ITEMS]:
-        cats.setdefault(i["category"], []).append(i)
-    for c, its in cats.items():
-        blocks.append(f"<b>{e(c)}</b>\n" + "\n".join(line(i) for i in its))
+    for b in ("claude", "auto", "general", "gem"):
+        its = [i for i in picked if i["bucket"] == b]
+        if its:
+            blocks.append(f"<b>{e(LABELS[b])}</b>\n" + "\n".join(line(i) for i in its))
     if not blocks:
         return ["Nothing above threshold today."]
     msgs, cur = [], ""
@@ -193,23 +239,29 @@ def load_state():
 
 def save_state(st):
     os.makedirs(os.path.dirname(STATE), exist_ok=True)
-    st["seen"] = st["seen"][-3000:]
+    st["seen"] = st["seen"][-4000:]
     json.dump(st, open(STATE, "w"), indent=1)
 
 
 def main(dry=False):
     st = load_state()
-    errs = []
-    items = []
+    errs, items = [], []
     for name, fn in (("reddit", fetch_reddit), ("hn", fetch_hn), ("releases", fetch_releases)):
         try:
             items += fn()
         except Exception as ex:
             errs.append(f"{name}: {ex}")
             traceback.print_exc()
-    items = [i for i in items if i["id"] not in st["seen"]]
-    print(f"candidates={len(items)} errors={errs}")
-    picked = pick(items, gemini_json(score_prompt(items)).get("items", [])) if items else []
+    top_ids = {i["id"] for i in items}
+    try:
+        gems = fetch_gems(top_ids | set(st["seen"]))
+    except Exception as ex:
+        gems = []
+        errs.append(f"gems: {ex}")
+        traceback.print_exc()
+    items = [i for i in items + gems if i["id"] not in st["seen"]]
+    print(f"candidates={len(items)} gems={len(gems)} errors={errs}")
+    picked = select(items, gemini_json(score_prompt(items)).get("items", [])) if items else []
     msgs = build_messages(picked)
     if errs:
         msgs.append("<b>Feed errors</b>\n" + html.escape("\n".join(errs))[:1500])
