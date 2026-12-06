@@ -1,7 +1,7 @@
 name: Daily AI feed
 on:
   schedule:
-    - cron: "0 23 * * *" # 07:00 Asia/Manila
+    - cron: "17 22 * * *" # 06:17 Asia/Manila; off the hour to dodge GitHub load drops
   workflow_dispatch:
     inputs:
       dry:
