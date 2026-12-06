@@ -8,6 +8,10 @@ on:
         description: "Dry run: print, do not send or save state"
         type: boolean
         default: true
+      force:
+        description: "Resend even if today's digest already went out"
+        type: boolean
+        default: false
 permissions:
   contents: write
 jobs:
@@ -27,7 +31,8 @@ jobs:
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
           GITHUB_TOKEN: ${{ github.token }}
           DRY: ${{ github.event_name == 'workflow_dispatch' && inputs.dry && '--dry' || '' }}
-        run: python -m feed.feed $DRY
+          FORCE: ${{ github.event_name == 'workflow_dispatch' && inputs.force && '--force' || '' }}
+        run: python -m feed.feed $DRY $FORCE
       - name: Save state
         if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.dry) }}
         run: |

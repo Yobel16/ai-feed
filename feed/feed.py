@@ -246,8 +246,18 @@ def save_state(st):
     json.dump(st, open(STATE, "w"), indent=1)
 
 
-def main(dry=False):
+MANILA = timezone(timedelta(hours=8))
+
+
+def today(now=None):
+    return (now or datetime.now(timezone.utc)).astimezone(MANILA).date().isoformat()
+
+
+def main(dry=False, force=False, now=None):
     st = load_state()
+    if not dry and not force and st.get("last_sent") == today(now):
+        print(f"skip: digest already sent for {today(now)} (use --force to resend)")
+        return
     errs, items = [], []
     for name, fn in (("reddit", fetch_reddit), ("hn", fetch_hn), ("releases", fetch_releases)):
         try:
@@ -277,9 +287,10 @@ def main(dry=False):
     if dry:
         return
     send(msgs)
+    st["last_sent"] = today(now)
     st["seen"] += [i["id"] for i in items]
     save_state(st)
 
 
 if __name__ == "__main__":
-    main(dry="--dry" in sys.argv)
+    main(dry="--dry" in sys.argv, force="--force" in sys.argv)

@@ -51,6 +51,21 @@ class T(unittest.TestCase):
         self.assertNotIn("<T>", "".join(msgs))
         self.assertEqual(f.build_messages([]), ["Nothing above threshold today."])
 
+    def test_once_per_day_guard(self):
+        from datetime import datetime, timezone
+        from unittest import mock
+        now = datetime(2026, 12, 5, 23, 30, tzinfo=timezone.utc)  # 07:30 PHT 12-06
+        self.assertEqual(f.today(now), "2026-12-06")
+        p = lambda n, **kw: mock.patch.object(f, n, **kw)
+        with p("load_state", return_value={"seen": [], "last_sent": "2026-12-06"}), p("fetch_reddit") as fr, p("send") as snd:
+            f.main(now=now)  # same Manila day: return before fetching or sending
+        fr.assert_not_called()
+        snd.assert_not_called()
+        with p("load_state", return_value={"seen": [], "last_sent": "2026-12-05"}), p("fetch_reddit", return_value=[]),                 p("fetch_hn", return_value=[]), p("fetch_releases", return_value=[]), p("fetch_gems", return_value=[]),                 p("send") as snd, p("save_state") as sv:
+            f.main(now=now)  # previous day: guard must not block, and must stamp today
+        snd.assert_called_once()
+        self.assertEqual(sv.call_args[0][0]["last_sent"], "2026-12-06")
+
 
 if __name__ == "__main__":
     unittest.main()
